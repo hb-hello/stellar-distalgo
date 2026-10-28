@@ -1,5 +1,6 @@
 import random
 import string
+import time
 
 ## Configurable workload generator for driving TRANSACTION traffic into a set of nodes
 ## during testing. 
@@ -9,10 +10,16 @@ def random_value():
 class Client(process):
 
   def send_all_same(slot_range, nodes, value_gen=random_value):
+    self.sent_at = time.time()
     for i in slot_range:
-      send(('TRANSACTION', i, value_gen()), to=set(nodes.values()))
+      send(('TRANSACTION', i, value_gen(), self), to=set(nodes.values()))
 
   def send_all_different(slot_range, nodes, value_gen=random_value):
+    self.sent_at = time.time()
     for i in slot_range:
       for node in nodes.values():
-        send(('TRANSACTION', i, value_gen()), to={ node })
+        send(('TRANSACTION', i, value_gen(), self), to={ node })
+
+  def time_to_externalize(limit):
+    if await(some(received(('EXTERNALIZED', _, _)))): return time.time() - self.sent_at
+    elif timeout(limit): return None

@@ -82,7 +82,7 @@ crash_blocking = ('crash_blocking', DEFAULT_QUORUM_CONFIG, 1, {'alice', 'bob'}, 
 ## disjoint quorums, so the FBAS lacks quorum intersection and the groups can externalize different values
 _DEF = {'dave', 'eve', 'frank'}
 DISJOINT_QUORUM_CONFIG = {n: (2, g) for g in (_ABC, _DEF) for n in g}
-## theorem_13/14 precondition - no quorum intersection so both inapplicable, theorem_12 True only because both groups happen to pick the same value
+## theorem_13/14 precondition - no quorum intersection so both inapplicable, theorem_12 False (groups pick different values), so it runs to the timeout
 disjoint_quorum = ('disjoint_quorum', DISJOINT_QUORUM_CONFIG, 1, set(), {}, 10)
 
 ## theorem_14 with alice crashed so bob/carol/dave are all needed, dave and eve slowed - timers fire, counters reach 2, every check True

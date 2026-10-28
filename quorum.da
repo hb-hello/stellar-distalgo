@@ -12,8 +12,7 @@ class QuorumChecker:
   def add(self, v, D):
     self.Ds[v] = str_D(D)
     if v == self.v:
-      self.slices = slices(self.Ds[v])
-      self.members = validators(self.Ds[v])
+      self.Q_v = setof(q | {v}, q in slices(self.Ds[v]))
 
   # Definition (quorum). A set of nodes U ⊆ V in FBAS ⟨V, Q⟩ is a quorum iff U ≠ ∅ and
   # U contains a slice for each member—i.e., ∀v ∈ U, ∃q ∈ Q(v) such that q ⊆ U.
@@ -24,12 +23,12 @@ class QuorumChecker:
   # iff it overlaps every one of v’s slices—i.e., ∀q ∈ Q(v), q ∩ B ≠ ∅.
   def v_blocking(self, B):
     D = self.Ds[self.v]
-    return not satisfied(D, validators(D) - set(B))
+    return self.v in B or not satisfied(D, validators(D) - set(B))
 
   # weight(v, v2) = |{q | q ∈ Q(v) & v2 ∈ q}| / |Q(v)|
   # The function weight (v, v2) returns the fraction of slices in Q(v) containing v2
   def weight(self, v2):
-    return len(setof(q, q in self.slices, _v2 in q)) / len(self.slices) if self.slices else 0
+    return len(setof(q, q in self.Q_v, _v2 in q)) / len(self.Q_v) if self.Q_v else 0
 
 
 def has_quorum_intersection(Q):
@@ -50,24 +49,22 @@ def str_D(D):
 ## every slice D allows, as explicit node sets
 def slices(D):
   t, members = D
-  return setof(frozenset().union(*parts), c in combinations(members, t),
-    parts in product(*[slices(m) if is_nested(m) else {frozenset({m})} for m in c]))
+  return setof(frozenset(m for m in c if not is_nested(m)).union(*parts), c in combinations(members, t),
+    parts in product(*[slices(m) for m in c if is_nested(m)]))
 
 def validators(D):
   return set().union(*(validators(m) if is_nested(m) else {m} for m in D[1]))
 
 def satisfied(D, S):
+  if D is None: return False
   t, members = D
   return sum(satisfied(m, S) if is_nested(m) else m in S for m in members) >= t
-
-def satisfies(D, S):
-  return D is not None and satisfied(D, S)
 
 ## shrink S until every member has a slice in it - the largest quorum inside S, or empty
 def largest_quorum(Ds, S):
   S = set(S)
-  while some(n in S, has=not satisfies(Ds.get(n), S)):
-    S = setof(n, n in S, satisfies(Ds.get(n), S))
+  while some(n in S, has=not satisfied(Ds.get(n), S)):
+    S = setof(n, n in S, satisfied(Ds.get(n), S))
   return S
 
 ## ⟨V,Q⟩^B for one node: B's members count as already satisfied

@@ -32,31 +32,28 @@ def combine(values:set):
 # function for slot i, where xi−1 is the value chosen for the slot preceding i (or the sorted
 # set of values of all immediate dependencies of slot i when slots are governed by a par-
 # tial order).
-def gi(i, xi_minus_1, m):
+def gi(i, m):
   # For simplicity, we can use a hash of the concatenation of the inputs as a placeholder for the slot-specific hash function.
-  # In a real implementation, this should be a secure hash function that takes into account the specific requirements of the protocol.
-  input_str = f"{i}:{xi_minus_1}:{m}"
-  return hashlib.sha256(input_str.encode()).hexdigest()
+  ## x from previous slot is empty tuple, as we don't have ordering between slots
+  input_str = f"{i}:{()}:{m}"
+  return int(hashlib.sha256(input_str.encode()).hexdigest(), 16)
 
 def neighbors(qc, peers, n, i):
   # neighbors(v, n) = { v2 | gi(N, n, v2) < h_max * weight(v, v2) }
   h_max = 2 ** 256  # Maximum value for a 256-bit hash
   N = 1 # N and P are constants to produce two different hash functions.
-  ## qc.members is every validator in qc.v's own D (qc.weight is 0 for anything else);
-  ## peers maps the str ids qc works in back to real process ids
-  by_str = {str(p): p for p in peers}
-  return setof(by_str[v2], v2 in qc.members, int(gi(i, 0, f"{N}:{n}:{v2}"), 16) < h_max * qc.weight(v2)) ## pass 0 in place of xi_minus_1 for now
+  return setof(v2, v2 in peers, gi(i, f"{N}:{n}:{v2}") < h_max * qc.weight(str(v2))) ## pass 0 in place of xi_minus_1 for now
 
-def priority(n, v2):
+def priority(n, v2, i):
   # priority(n, v2) = gi(P, n, v2)
   P = 2 # N and P are constants to produce two different hash functions.
-  return int(gi(P, 0, f"{P}:{n}:{v2}"), 16) ## pass 0 in place of xi_minus_1 for now
+  return gi(i, f"{P}:{n}:{v2}") 
 
 def max_priority_neighbor(qc, peers, n, i):
   neighbors_set = neighbors(qc, peers, n, i)
   if not neighbors_set:
     return None
-  return max((priority(n, v2), v2) for v2 in neighbors_set)[1]
+  return max((priority(n, v2, i), v2) for v2 in neighbors_set)[1]
 
 class SCPNode(process, Node):
   def setup(D:tuple, peers, name, debugNames, log_file, logs_dir='logs', crashed=False):
@@ -70,6 +67,7 @@ class SCPNode(process, Node):
       self.peers[node] = None
     self.peers[self] = D
     self.ballot_timer_n = {} ## slot -> b.n when ballot timer armed
+    self.client = None
     # output(f'Node {self} initialized with quorum slices: {D} and peers: {self.peers}')
 
   def receive(msg=m):
@@ -77,9 +75,10 @@ class SCPNode(process, Node):
     if m[0] in self.protocol_messages:
       self.qc.add(str(m[1]), m[-1])
 
-  def receive(msg=('TRANSACTION', i, value)):
+  def receive(msg=('TRANSACTION', i, value, client)):
     if self.crashed: return
-    # This is a message from a client adding a value for slot i.
+    ## This is a message from a client adding a value for slot i.
+    self.client = client
     is_new_slot = i not in self.state_per_slot
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve or initialize the state for mentioned slot
     if update_nomination_state(state):
@@ -117,7 +116,7 @@ class SCPNode(process, Node):
     ## new value to nominate is picked from transactions received
     had_X, had_Z = bool(state.X), bool(state.Z)
     if state.v_n == self:
-      state.X |= setof(x, received(('TRANSACTION', state.slot, x))) ## adding new values to vote for nominations
+      state.X |= setof(x, received(('TRANSACTION', state.slot, x, _))) ## adding new values to vote for nominations
     else:
       state.X |= setof(x, (v, Xm, _, _) in state.N, v == state.v_n, x in Xm) ## echoing current leader's nominate votes
 
@@ -150,13 +149,13 @@ class SCPNode(process, Node):
 
     return state.add_nomination(self, frozenset(state.X), frozenset(state.Y), self.D)
 
-  def receive(msg=('NOMINATE', sender, i, X, Y, D)):
+  def receive(msg=('NOMINATE', v, i, X, Y, D)):
     if self.crashed: return
     is_new_slot = i not in self.state_per_slot
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve the state for mentioned slot
 
     ## Ignore if this is not a new nomination message
-    if not state.add_nomination(sender, X, Y, D): return
+    if not state.add_nomination(v, X, Y, D): return
 
     #c nodes broadcast their state whenever there is an update in state
     if update_nomination_state(state):
@@ -222,6 +221,7 @@ class SCPNode(process, Node):
       msg = ('EXTERNALIZE', self, state.slot, (state.b.x, state.c.n, state.h.n), self.D)
       if state.add_message(msg):
         send(msg, to=self.peers.keys() - {self})
+        if self.client: send(('EXTERNALIZED', state.slot, state.b.x), to=self.client)
 
     ## In section 6.2.2 in the paper
     # For this reason, nodes employ a timer as follows:
@@ -470,12 +470,7 @@ class Client(process):
 
   def run():
     time.sleep(0.05)
-    send(('TRANSACTION', 1, 'A'), to=set(nodes.values()))
-    # send(('TRANSACTION', 1, 'B'), to={ nodes['bob'] })
-    # send(('TRANSACTION', 1, 'C'), to={ nodes['carol'] })
-    # send(('TRANSACTION', 1, 'D'), to={ nodes['dave'] })
-    # send(('TRANSACTION', 1, 'E'), to={ nodes['eve'] })
-    # send(('TRANSACTION', 1, 'F'), to={ nodes['frank'] })
+    send(('TRANSACTION', 1, 'A', self), to=set(nodes.values()))
 
 def main():
   _TOP4 = {'alice', 'bob', 'carol', 'dave'}
