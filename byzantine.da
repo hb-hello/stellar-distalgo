@@ -1,0 +1,51 @@
+# type: ignore
+from scp import SCPNode
+from state import Ballot
+
+## the value an equivocator shows its second group in place of x
+def twin_value(x):
+  return f"{x}'"
+
+def twin_composite(x):
+  return frozenset(twin_value(v) for v in x) if x else x
+
+def twin_ballot(b):
+  return Ballot(b.n, twin_composite(b.x))
+
+def twin(msg):
+  if msg[0] == 'NOMINATE':
+    t, v, i, X, Y, D = msg
+    return (t, v, i, frozenset(twin_value(x) for x in X), frozenset(twin_value(y) for y in Y), D)
+  t, v, i, f, D = msg
+  if t == 'PREPARE':
+    b, p, p2, c_n, h_n = f
+    return (t, v, i, (twin_ballot(b), twin_ballot(p), twin_ballot(p2), c_n, h_n), D)
+  if t == 'CONFIRM':
+    b, p_n, c_n, h_n = f
+    return (t, v, i, (twin_ballot(b), p_n, c_n, h_n), D)
+  x, c_n, h_n = f
+  return (t, v, i, (twin_composite(x), c_n, h_n), D)
+
+## runs SCP honestly, but only the nodes named in split see its real messages - everyone else gets their twin
+class EquivocatorNodeC(process, SCPNode):
+  def setup(D, peers, checker, name, debugNames, log_file, test_id, crashed=False, split=frozenset(), logs_dir='test_logs'):
+    super().setup(D, peers, name, debugNames, log_file, logs_dir, crashed)
+    self.test_id = test_id
+
+  def send(msg, to, debugOnly=False, withLog=None):
+    if checker in to:
+      super().send((self.test_id,) + msg, to=to, debugOnly=debugOnly, withLog=withLog)
+    elif msg[0] in self.protocol_messages and msg[1] == self:
+      real = {p for p in to if self.debug_names.get(str(p)) in split}
+      super().send(msg, to=real, debugOnly=debugOnly, withLog=withLog)
+      super().send(twin(msg), to=to - real, debugOnly=debugOnly, withLog=withLog and f'equivocating: {withLog}')
+    else:
+      super().send(msg, to=to, debugOnly=debugOnly, withLog=withLog)
+
+  def receive(msg=('terminate',), from_=checker):
+    send(('done',), to={ checker })
+    exit()
+
+  def run():
+    send(('ready',), to={ checker })
+    super().run()

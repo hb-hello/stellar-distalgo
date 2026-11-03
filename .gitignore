@@ -12,3 +12,6 @@ logs/
 test_logs/
 examples/
 CLAUDE.md
+*.md
+*.pdf
+slides/

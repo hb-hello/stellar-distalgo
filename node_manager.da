@@ -17,12 +17,12 @@ class NodeManager(process):
     self.done_nodes.add(source)
 
   ## Spawn a fresh batch of `node_cls` processes for one test round, tagged with
-  ## `test_id`. 
-  def spawn_nodes(quorum_config, node_cls, test_id, log_file, crashed=(), node_args={}):
+  ## `test_id`. node_classes overrides the class for named nodes.
+  def spawn_nodes(quorum_config, node_cls, test_id, log_file, crashed=(), node_args={}, node_classes={}):
     self.ready_nodes = set()
     self.done_nodes = set()
-    all_nodes = new(node_cls, num=len(quorum_config))
-    self.nodes = dict(zip(quorum_config.keys(), all_nodes))
+    self.nodes = {n: new(node_classes.get(n, node_cls)) for n in quorum_config}
+    all_nodes = set(nodes.values())
     self.debug_names = {str(pid): node_name for node_name, pid in nodes.items()}
     self.crashed_nodes = setof(nodes[n], n in crashed)
     for node_name, config in quorum_config.items():
