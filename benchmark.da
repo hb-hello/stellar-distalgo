@@ -1,0 +1,87 @@
+# type: ignore
+import sys
+from datetime import datetime
+from scp import SCPNode, BenchClient
+import quorum
+
+BENCHMARKS = ['network_size', 'topology']
+RUNS = 5
+SLOTS = 10
+RUN_TIMEOUT = 120
+NETWORK_SIZES = (4, 8, 12, 16, 32)
+TOPOLOGY_SIZE = 8
+TOPOLOGY_SLOTS = 20
+
+## every node has one slice of all n nodes with threshold n - f, f = (n - 1) // 3
+def flat_mesh(n):
+  names = [f'n{j}' for j in range(n)]
+  return {v: (n - (n - 1) // 3, set(names)) for v in names}
+
+## stellar-core hierarchicalQuorum - core of 4 at 3 of 4, the rest each need themselves and 2 of the core
+def tiered(n):
+  core = {f'c{j}' for j in range(4)}
+  config = {v: (3, core) for v in core}
+  config.update({f'm{j}': (2, (f'm{j}', (2, core))) for j in range(n - 4)})
+  return config
+
+## ring of slices - each node needs itself and 2 of the next 3
+def cyclic(n):
+  names = [f'n{j}' for j in range(n)]
+  return {names[j]: (3, {names[(j + k) % n] for k in range(4)}) for j in range(n)}
+
+## stellar-core asymmetric - core of 4 at 3 of 4 ignores the rest, the rest each need all of the rest and c0
+def asymmetric(n):
+  core = {f'c{j}' for j in range(4)}
+  outer = {f'a{j}' for j in range(n - 4)}
+  config = {v: (3, core) for v in core}
+  config.update({v: (len(outer | {'c0'}), outer | {'c0'}) for v in outer})
+  return config
+
+TOPOLOGIES = {'flat': flat_mesh, 'tiered': tiered, 'cyclic': cyclic, 'asymmetric': asymmetric}
+
+class Benchmark(process):
+  def setup(which:list):
+    self.done_clients = set()
+
+  def receive(msg=('bench_done',), from_=c):
+    self.done_clients.add(c)
+
+  def run():
+    if 'network_size' in which: network_size_bm()
+    if 'topology' in which: topology_bm()
+    send(('done',), to=parent())
+
+  def run_case(quorum_config, nslots, out_file, prefix_header, prefix):
+    all_nodes = new(SCPNode, num=len(quorum_config))
+    nodes = dict(zip(quorum_config.keys(), all_nodes))
+    debug_names = {str(pid): name for name, pid in nodes.items()}
+    for name, slice_config in quorum_config.items():
+      setup(nodes[name], [quorum.build_D(slice_config, nodes), set(all_nodes), name, debug_names])
+    start(all_nodes)
+    client = new(BenchClient, [nodes, nslots, RUN_TIMEOUT, out_file, prefix_header, prefix])
+    start(client)
+    await(client in self.done_clients)
+    end(all_nodes)
+
+  def network_size_bm():
+    out_file = f'bench_results/network_size_{datetime.now().strftime("%Y%m%dT%H%M%S")}.csv'
+    for n in NETWORK_SIZES:
+      for k in range(RUNS):
+        run_case(flat_mesh(n), SLOTS, out_file, ('size', 'run'), (n, k))
+        output(f'network_size: n={n} run {k} done')
+    output(f'wrote {out_file}')
+
+  def topology_bm():
+    out_file = f'bench_results/topology_{datetime.now().strftime("%Y%m%dT%H%M%S")}.csv'
+    for topology, make_config in TOPOLOGIES.items():
+      for k in range(RUNS):
+        run_case(make_config(TOPOLOGY_SIZE), TOPOLOGY_SLOTS, out_file, ('topology', 'run'), (topology, k))
+        output(f'topology: {topology} run {k} done')
+    output(f'wrote {out_file}')
+
+## python -m da -L warning benchmark.da [benchmark name ...] - runs every benchmark when none are named
+def main():
+  config(channel is reliable, clock=lamport)
+  bm = new(Benchmark, [sys.argv[1:] or BENCHMARKS])
+  start(bm)
+  await(some(received(('done',))))

@@ -1,6 +1,5 @@
 # type: ignore
 from itertools import combinations, product
-from quorum_intersection import QuorumIntersectionChecker
 
 class QuorumChecker:
   ## v is this checker's own node id; Ds maps str(node) -> D with str leaves, learned from peers' messages
@@ -12,7 +11,7 @@ class QuorumChecker:
   def add(self, v, D):
     self.Ds[v] = str_D(D)
     if v == self.v:
-      self.Q_v = setof(q | {v}, q in slices(self.Ds[v]))
+      self.num_slices, self.slices_with = count_slices(self.Ds[v])
 
   # Definition (quorum). A set of nodes U ⊆ V in FBAS ⟨V, Q⟩ is a quorum iff U ≠ ∅ and
   # U contains a slice for each member—i.e., ∀v ∈ U, ∃q ∈ Q(v) such that q ⊆ U.
@@ -28,10 +27,12 @@ class QuorumChecker:
   # weight(v, v2) = |{q | q ∈ Q(v) & v2 ∈ q}| / |Q(v)|
   # The function weight (v, v2) returns the fraction of slices in Q(v) containing v2
   def weight(self, v2):
-    return len(setof(q, q in self.Q_v, _v2 in q)) / len(self.Q_v) if self.Q_v else 0
+    if v2 == self.v: return int(1)
+    return self.slices_with.get(v2, int(0)) / self.num_slices if self.num_slices else int(0)
 
 
 def has_quorum_intersection(Q):
+  from quorum_intersection import QuorumIntersectionChecker
   return QuorumIntersectionChecker(Q).has_quorum_intersection()
 
 def is_nested(m):
@@ -51,6 +52,22 @@ def slices(D):
   t, members = D
   return setof(frozenset(m for m in c if not is_nested(m)).union(*parts), c in combinations(members, t),
     parts in product(*[slices(m) for m in c if is_nested(m)]))
+
+## e_k(counts) - sum over every k-subset of counts of the subset's product
+def symmetric_sum(counts, k):
+  dp = [int(1)] + [int(0)] * k
+  for c in counts:
+    for j in range(k, 0, -1):
+      dp[j] += dp[j - 1] * c
+  return dp[k]
+
+## (number of slices D allows, {validator: number of those slices containing it}) without listing them
+def count_slices(D):
+  t, members = D
+  parts = [count_slices(m) if is_nested(m) else (int(1), {m: int(1)}) for m in members]
+  total = symmetric_sum([p[0] for p in parts], t)
+  leaves = set().union(*(p[1] for p in parts))
+  return total, {x: total - symmetric_sum([p[0] - p[1].get(x, int(0)) for p in parts], t) for x in leaves}
 
 def validators(D):
   return set().union(*(validators(m) if is_nested(m) else {m} for m in D[1]))

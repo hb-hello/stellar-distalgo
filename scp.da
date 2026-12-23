@@ -17,8 +17,11 @@ from datetime import datetime
 from state import Ballot, State, INFINITY
 from node import Node
 import quorum
+from utils import append_csv
+from da.common import get_runtime_option
 
 TIMEOUT = 1
+RECORDING_SLOWDOWN = 10
 
 PROTOCOL_MESSAGES = {'NOMINATE', 'PREPARE', 'CONFIRM', 'EXTERNALIZE'}
 
@@ -56,11 +59,12 @@ def max_priority_neighbor(qc, peers, n, i):
   return max((priority(n, v2, i), v2) for v2 in neighbors_set)[1]
 
 class SCPNode(process, Node):
-  def setup(D:tuple, peers, name, debugNames, log_file, logs_dir='logs', crashed=False):
+  def setup(D:tuple, peers, name, debugNames, log_file=None, logs_dir='logs', crashed=False):
     # D is node v’s quorum slice Q(v) or a collision-resistant hash of Q(v)
     super().setup(peers, name, debugNames, log_file, logs_dir, crashed)
     self.protocol_messages = PROTOCOL_MESSAGES
     self.state_per_slot = dict()  ## To maintain the state per slot #? should this be a set instead of dict?
+    self.externalized = {}
     self.qc = quorum.QuorumChecker(str(self), D)
     ## map of peers (node ids and their quorum config) based on quorum slices
     for node in quorum.validators(D):
@@ -76,7 +80,7 @@ class SCPNode(process, Node):
       self.qc.add(str(m[1]), m[-1])
 
   def receive(msg=('TRANSACTION', i, value, client)):
-    if self.crashed: return
+    if self.crashed or i in self.externalized: return
     ## This is a message from a client adding a value for slot i.
     self.client = client
     is_new_slot = i not in self.state_per_slot
@@ -150,7 +154,7 @@ class SCPNode(process, Node):
     return state.add_nomination(self, frozenset(state.X), frozenset(state.Y), self.D)
 
   def receive(msg=('NOMINATE', v, i, X, Y, D)):
-    if self.crashed: return
+    if self.crashed or i in self.externalized: return
     is_new_slot = i not in self.state_per_slot
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve the state for mentioned slot
 
@@ -222,6 +226,10 @@ class SCPNode(process, Node):
       if state.add_message(msg):
         send(msg, to=self.peers.keys() - {self})
         if self.client: send(('EXTERNALIZED', state.slot, state.b.x), to=self.client)
+        self.externalized[state.slot] = state.b.x
+        del self.state_per_slot[state.slot]
+        self.ballot_timer_n.pop(state.slot, None)
+      return
 
     ## In section 6.2.2 in the paper
     # For this reason, nodes employ a timer as follows:
@@ -316,7 +324,7 @@ class SCPNode(process, Node):
 
 
   def receive(msg=('PREPARE', v, i, (b, p, p2, c_n, h_n), D)):
-    if self.crashed: return
+    if self.crashed or i in self.externalized: return
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve or initialize the state for mentioned slot
     statements = set()
 
@@ -333,7 +341,7 @@ class SCPNode(process, Node):
       send_message(state)
 
   def receive(msg=('CONFIRM', v, i, (b, p_n, c_n, h_n), D)):
-    if self.crashed: return
+    if self.crashed or i in self.externalized: return
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve or initialize the state for mentioned slot
 
     if not state.add_message(('CONFIRM', v, i, (b, p_n, c_n, h_n), D)): return ## Ignore if this is not a new message
@@ -347,7 +355,7 @@ class SCPNode(process, Node):
       send_message(state)
 
   def receive(msg=('EXTERNALIZE', v, i, (x, c_n, h_n), D)):
-    if self.crashed: return
+    if self.crashed or i in self.externalized: return
     state = self.state_per_slot.setdefault(i, State(i, self.D)) ## retrieve or initialize the state for mentioned slot
 
     if not state.add_message(('EXTERNALIZE', v, i, (x, c_n, h_n), D)): return ## Ignore if this is not a new message
@@ -446,11 +454,13 @@ class SCPNode(process, Node):
         update_state(state)
   
   def arm_timer(state:State, kind, duration):
+    if get_runtime_option('record_trace'): duration *= RECORDING_SLOWDOWN
     t = Timer(duration, send, args=(('timeout', state.slot, kind, state.b.n),), kwargs={'to': {self}})
     t.daemon = True
     t.start()
 
   def receive(msg=('timeout', i, kind, n), from_=self):
+    if i in self.externalized: return
     state = self.state_per_slot[i]
     if kind == 'nomination': increment_n(state)
     elif state.phi != 'EXTERNALIZE' and state.b.n == n: increment_ballot(state)
@@ -464,44 +474,55 @@ class SCPNode(process, Node):
   def run():
     await(False)
 
-class Client(process):
-  def setup(nodes:dict):
-    pass
+BENCH_HEADER = ('slot', 'node', 'sent_at', 'externalized_at', 'latency')
+
+## appends prefix + one BENCH_HEADER row per (slot, node) to out_file, blank when not externalized, then sends ('bench_done',) to its parent
+class BenchClient(process):
+  def setup(nodes:dict, nslots:int, limit, out_file, prefix_header=(), prefix=()):
+    self.sent_at = {}
+    self.externalized_at = {}
+
+  def receive(msg=('EXTERNALIZED', i, _), from_=v):
+    self.externalized_at.setdefault((int(i), v), time.time())
 
   def run():
-    time.sleep(0.05)
-    send(('TRANSACTION', 1, 'A', self), to=set(nodes.values()))
+    for i in range(1, nslots + 1):
+      self.sent_at[i] = time.time()
+      for name, node in nodes.items():
+        send(('TRANSACTION', i, f'{name}{i}', self), to={node})
+    if await(len(self.externalized_at) == len(nodes) * nslots): pass
+    elif timeout(limit): output(f'timed out with {len(self.externalized_at)} of {len(nodes) * nslots} externalizations')
+    rows = []
+    for i in sorted(self.sent_at):
+      for name, node in nodes.items():
+        t = self.externalized_at.get((i, node))
+        rows.append((*prefix, i, name, self.sent_at[i], t or '', t - self.sent_at[i] if t else ''))
+    append_csv(out_file, prefix_header + BENCH_HEADER, rows)
+    send(('bench_done',), to=parent())
 
+_ABC = {'alice', 'bob', 'carol'}
+QUORUM_CONFIG = {
+  'alice': (2, _ABC),
+  'bob':   (2, _ABC),
+  'carol': (2, _ABC),
+}
+SLOTS = 3
+BENCH_TIMEOUT = 60
+
+## python -m da -L warning scp.da to benchmark without console output
+## python -m da -T --logdir trace scp.da, then python -m da.replay trace
 def main():
-  _TOP4 = {'alice', 'bob', 'carol', 'dave'}
-  _MID4 = {'eve', 'frank', 'grace', 'heidi'}
-  QUORUM_CONFIG = {
-    'alice': (3, _TOP4),
-    'bob':   (3, _TOP4),
-    'carol': (3, _TOP4),
-    'dave':  (3, _TOP4),
-
-    'eve':   (2, _TOP4),
-    'frank': (2, _TOP4),
-    'grace': (2, _TOP4),
-    'heidi': (2, _TOP4),
-
-    'ivan':  (2, _MID4),
-    'judy':  (2, _MID4),
-  }
-
+  config(channel is reliable, clock=lamport)
   all_nodes = new(SCPNode, num=len(QUORUM_CONFIG))
   nodes = dict(zip(QUORUM_CONFIG.keys(), all_nodes))
-  clients = new(Client, [nodes], num=1)
-
-  debug_names = {str(pid): name for name, pid in nodes.items()} ## lets output() replace raw node ids with names in log lines
-  log_file = f'scp_log_{datetime.now().strftime("%Y%m%dT%H%M%S")}.txt' 
-  output(f'created nodes: {nodes}')
+  debug_names = {str(pid): name for name, pid in nodes.items()}
   for node, config in QUORUM_CONFIG.items():
-    setup(nodes[node], [quorum.build_D(config, nodes), set(all_nodes), node, debug_names, log_file])
+    setup(nodes[node], [quorum.build_D(config, nodes), set(all_nodes), node, debug_names])
+  start(all_nodes)
 
-  start(nodes.values())
-  start(clients)
-  ## await(False)
-  ## time.sleep(0.2)
-  ## end(all_nodes)
+  out_file = f'bench_results/scp_bench_{datetime.now().strftime("%Y%m%dT%H%M%S")}.csv'
+  client = new(BenchClient, [nodes, SLOTS, BENCH_TIMEOUT, out_file])
+  start(client)
+  await(some(received(('bench_done',))))
+  output(f'wrote {out_file}')
+  end(all_nodes)

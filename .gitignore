@@ -15,3 +15,5 @@ CLAUDE.md
 *.md
 *.pdf
 slides/
+report/
+bench_results/

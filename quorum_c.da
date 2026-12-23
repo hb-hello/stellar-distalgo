@@ -1,7 +1,6 @@
 # type: ignore
 from itertools import combinations
 import hashlib
-from quorum_intersection import QuorumIntersectionChecker
 
 ## quorum_graph holds two kinds of entries: node -> its top group id, and
 ## group id -> (threshold, children). Group ids are content-addressed
@@ -164,6 +163,7 @@ class QuorumChecker:
 
 
 def has_quorum_intersection(Q):
+  from quorum_intersection import QuorumIntersectionChecker
   return QuorumIntersectionChecker(Q).has_quorum_intersection()
 
 def is_nested(m):

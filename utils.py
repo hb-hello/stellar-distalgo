@@ -1,4 +1,5 @@
 import os
+import csv
 import glob
 import shutil
 from datetime import datetime
@@ -30,3 +31,12 @@ def archive_logs(logs_dir: str = 'logs'):
     for path in glob.glob(os.path.join(logs_dir, '*.txt')):
         if os.path.isfile(path):
             shutil.move(path, os.path.join(archive_dir, os.path.basename(path)))
+
+
+def append_csv(path: str, header: tuple, rows):
+    is_new = not os.path.exists(path)
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path, 'a', newline='') as f:
+        w = csv.writer(f)
+        if is_new: w.writerow(header)
+        w.writerows(rows)
