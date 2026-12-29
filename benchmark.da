@@ -12,7 +12,7 @@ NETWORK_SIZES = (4, 8, 12, 16, 32)
 TOPOLOGY_SIZE = 8
 TOPOLOGY_SLOTS = 20
 
-## every node has one slice of all n nodes with threshold n - f, f = (n - 1) // 3
+## every node uses the same threshold n - f over all n nodes, f = (n - 1) // 3
 def flat_mesh(n):
   names = [f'n{j}' for j in range(n)]
   return {v: (n - (n - 1) // 3, set(names)) for v in names}

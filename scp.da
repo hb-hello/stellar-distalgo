@@ -117,12 +117,13 @@ class SCPNode(process, Node):
     # priority(0, v0) among nodes it can communicate with, then vote to nominate the same
     # values as v0. Only if v = v0 should v introduce a new value to nominate.
     if state.v_n is None: state.v_n = max_priority_neighbor(self.qc, self.peers, state.n, state.slot)
-    ## new value to nominate is picked from transactions received
     had_X, had_Z = bool(state.X), bool(state.Z)
-    if state.v_n == self:
-      state.X |= setof(x, received(('TRANSACTION', state.slot, x, _))) ## adding new values to vote for nominations
-    else:
-      state.X |= setof(x, (v, Xm, _, _) in state.N, v == state.v_n, x in Xm) ## echoing current leader's nominate votes
+    ## After the first candidate, stop voting but keep accepting and confirming nominations.
+    if not state.Z:
+      if state.v_n == self:
+        state.X |= setof(x, received(('TRANSACTION', state.slot, x, _)))
+      else:
+        state.X |= setof(x, (v, Xm, _, _) in state.N, v == state.v_n, x in Xm)
 
     state.Y |= setof(x, (_, Xm, Ym, _) in nominations(state), x in Xm | Ym, accepts_nominate(state, x))
     
