@@ -78,11 +78,13 @@ class Checker(process, Client, NodeManager):
     # Definition (intact). A node v in an FBAS is intact iff there exists a DSet B containing
     # all ill-behaved nodes and such that v ∉ B.
     self.intact_set = quorum.intact_set(self.node_Ds, ill())
+    ## All slots use the same configuration. Check intersection once before waiting.
+    initial_qi = quorum.has_quorum_intersection(self.node_Ds)
     send_all_different(slot_range, self.nodes)
     timed_out = False
     ## with byzantine nodes also wait on the befouled live nodes, since the intact set may be empty
-    if await(each(i in slot_range, has=validate_nomination(i) and theorem_12(i) and all_externalized(i)
-        and (not self.byzantine_nodes or each(n in well_behaved() - self.crashed_nodes, has=some((_n, _) in externalized(i)))))): pass
+    if await(each(i in slot_range, has=validate_nomination(i) and (not initial_qi or theorem_12(i)) and all_externalized(i)
+        and (not self.byzantine_nodes or each(n in well_behaved(), has=some((_n, _) in externalized(i)))))): pass
     elif timeout(case_timeout): timed_out = True
     results = tuple(slot_results(i) for i in slot_range)
     intact = tuple(sorted(debug_names[str(v)] for v in self.intact_set))
@@ -93,7 +95,7 @@ class Checker(process, Client, NodeManager):
     armed = setof((v, n, t), received((_test_id, 'armed', _i, n, _, t), from_=v))
     qi = quorum_intersection(i)
     qi_despite = quorum_intersection(i, self.byzantine_nodes) if self.byzantine_nodes else qi
-    if not qi: output(f'slot {i}: no quorum intersection, skipping theorem_2, theorem_3, theorem_4, theorem_6, theorem_8, theorem_9, theorem_10, theorem_11, theorem_14')
+    if not qi: output(f'slot {i}: no quorum intersection, skipping theorem_2, theorem_3, theorem_4, theorem_6, theorem_8, theorem_9, theorem_10, theorem_11, theorem_12, theorem_14')
     if not qi_despite: output(f'slot {i}: no quorum intersection despite the byzantine nodes, skipping theorem_5, theorem_13')
     if self.byzantine_nodes: output(f'slot {i}: byzantine nodes, skipping theorem_4')
     needs_qi = lambda check: check(i) if qi else 'skip'
@@ -101,7 +103,7 @@ class Checker(process, Client, NodeManager):
               ('theorem_2', theorem_2() if qi else 'skip'), ('theorem_3', theorem_3() if qi else 'skip'),
               ('theorem_4', 'skip' if self.byzantine_nodes else needs_qi(theorem_4)),
               ('theorem_5', theorem_5(i) if qi_despite else 'skip'), ('theorem_6', needs_qi(theorem_6)), ('theorem_7', theorem_7()), ('theorem_8', needs_qi(theorem_8)), ('theorem_9', needs_qi(theorem_9)),
-              ('theorem_10', needs_qi(theorem_10)), ('theorem_11', needs_qi(theorem_11)), ('theorem_12', theorem_12(i)), ('theorem_13', theorem_13(i) if qi_despite else 'skip'),
+              ('theorem_10', needs_qi(theorem_10)), ('theorem_11', needs_qi(theorem_11)), ('theorem_12', needs_qi(theorem_12)), ('theorem_13', theorem_13(i) if qi_despite else 'skip'),
               ('theorem_14', needs_qi(theorem_14)), ('theorem_15', theorem_15(i)), ('theorem_16', theorem_16(i)))
     stats = (('externalized', len(externalized(i))), ('distinct', len(setof(x, (_, x) in externalized(i)))),
              ('armed', len(armed)), ('fired', len(setof(t, received((_test_id, 'fired', _i, _, _, t))))),
@@ -225,7 +227,7 @@ class Checker(process, Client, NodeManager):
         some((_n, s) in states, has=accepted_commit(s, b)) and some((_n, s) in states, has=confirmed_commit(s, b))))
 
   # Theorem 12. Eventually, all intact nodes will have the same composite value.
-  ## ?? paper's definition of intact nodes doesn't enforce quorum intersection...
+  ## Convergence relies on Theorem 11, which requires quorum intersection.
   def theorem_12(i):
     return len(setof(combine(s.Z), (_, s) in latest_states(i))) <= 1
 
@@ -270,7 +272,7 @@ class Checker(process, Client, NodeManager):
     return frozenset(self.crashed_nodes | self.byzantine_nodes)
 
   def well_behaved():
-    return frozenset(self.node_Ds) - self.byzantine_nodes
+    return frozenset(self.node_Ds) - ill()
 
   ## ⟨V, Q⟩^B
   def deleted(B):
